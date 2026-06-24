@@ -13,6 +13,8 @@ const initial: GameState = {
   masses: [],
   projectile: null,
   winner: null,
+  scores: [0, 0],
+  round: 1,
 }
 
 export class GameStateService extends Effect.Service<GameStateService>()(

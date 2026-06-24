@@ -51,6 +51,8 @@ export const GameState = Schema.Struct({
   masses: Schema.Array(GravityMass),
   projectile: Schema.NullOr(Projectile),
   winner: Schema.NullOr(PlayerId),
+  scores: Schema.Tuple(Schema.Number, Schema.Number),
+  round: Schema.Number,
 })
 export type GameState = Schema.Schema.Type<typeof GameState>
 

@@ -4,13 +4,13 @@ import { PhysicsService } from "./services/Physics.js"
 import { RendererService } from "./services/Renderer.js"
 import { InputService } from "./services/Input.js"
 import { PLATFORM, type GamePhase, type GameState, type Vec3 } from "./schema.js"
+import { nextRound, velocityToward } from "./shared/gameLogic.js"
 
-const PROJECTILE_SPEED = 7.5 // units/sec at launch
+const PROJECTILE_SPEED = 7.5
 const HIT_RADIUS = 0.65
 const MASS_STRENGTH = 10
+const ROUND_OVER_DELAY_MS = 3000
 
-// Wrap requestAnimationFrame so the game loop can yield* between frames.
-// The returned cleanup Effect cancels the pending frame if the fiber is interrupted.
 const nextFrame: Effect.Effect<number> = Effect.async((resume) => {
   const id = requestAnimationFrame((t) => resume(Effect.succeed(t)))
   return Effect.sync(() => cancelAnimationFrame(id))
@@ -23,19 +23,11 @@ function hudText(phase: GamePhase): [string, string] {
     case "aiming_p1":    return ["Player 1 — Fire!", "Click a target — your shot will curve around gravity wells"]
     case "aiming_p2":    return ["Player 2 — Fire!", "Click a target — your shot will curve around gravity wells"]
     case "simulating":   return ["", ""]
-    case "gameover":     return ["Game Over", "Refresh to play again"]
+    case "gameover":     return ["", ""] // handled inline with countdown
   }
 }
 
-function velocityToward(from: Vec3, to: Vec3, speed: number): Vec3 {
-  const dx = to.x - from.x
-  const dz = to.z - from.z
-  const len = Math.sqrt(dx * dx + dz * dz) || 1
-  return { x: (dx / len) * speed, y: 0, z: (dz / len) * speed }
-}
 
-// The main game loop: all four services are acquired once, then the loop runs forever.
-// A switch on `phase` drives the state machine each frame.
 export const gameLoop = Effect.gen(function* () {
   const gs = yield* GameStateService
   const physics = yield* PhysicsService
@@ -43,10 +35,11 @@ export const gameLoop = Effect.gen(function* () {
   const input = yield* InputService
 
   let prevTime = performance.now()
+  let roundEndTime: number | null = null // rAF timestamp when gameover was reached
 
   while (true) {
     const now = yield* nextFrame
-    const dt = Math.min((now - prevTime) / 1000, 0.05) // cap to avoid spiral-of-death
+    const dt = Math.min((now - prevTime) / 1000, 0.05)
     prevTime = now
 
     const state = yield* gs.get
@@ -106,7 +99,6 @@ export const gameLoop = Effect.gen(function* () {
           const next = physics.step(proj, state.masses, dt)
 
           if (physics.isOutOfBounds(next.position, PLATFORM.halfW, PLATFORM.halfD)) {
-            // Miss — hand turn to the other player
             const next_phase: GamePhase = proj.firedBy === 0 ? "aiming_p2" : "aiming_p1"
             yield* gs.update((s) => ({ ...s, projectile: null, phase: next_phase }))
             break
@@ -123,6 +115,10 @@ export const gameLoop = Effect.gen(function* () {
                 s.players[0].id === hitId ? { ...s.players[0], isAlive: false } : s.players[0],
                 s.players[1].id === hitId ? { ...s.players[1], isAlive: false } : s.players[1],
               ] as GameState["players"],
+              scores: [
+                winner === 0 ? s.scores[0] + 1 : s.scores[0],
+                winner === 1 ? s.scores[1] + 1 : s.scores[1],
+              ] as GameState["scores"],
               phase: "gameover",
               winner,
             }))
@@ -134,19 +130,59 @@ export const gameLoop = Effect.gen(function* () {
         break
       }
 
-      // ── Game over ────────────────────────────────────────────────────────
+      // ── Round over — show result, then auto-reset ─────────────────────
       case "gameover": {
+        if (roundEndTime === null) roundEndTime = now
+
+        const elapsed = now - roundEndTime
+        const secondsLeft = Math.ceil((ROUND_OVER_DELAY_MS - elapsed) / 1000)
         const w = state.winner
-        renderer.setHUD(
-          "Game Over",
-          w !== null ? `Player ${w + 1} wins! Refresh to play again.` : "Draw! Refresh to play again."
-        )
+        const winnerLabel = w !== null ? `Player ${w + 1} wins the round!` : "Draw!"
+        renderer.setHUD(winnerLabel, `Next round in ${secondsLeft}…`)
+
+        if (elapsed >= ROUND_OVER_DELAY_MS) {
+          roundEndTime = null
+          yield* gs.update(nextRound)
+        }
         break
       }
     }
 
-    // Sync visual state and draw — always happens, every frame
-    renderer.syncState(yield* gs.get)
+    const finalState = yield* gs.get
+    renderer.setScore(finalState.scores, finalState.round)
+
+    // Both previews share one mouse-position read per frame
+    const mouseNDC   = yield* input.getMousePos
+    const mouseWorld = mouseNDC ? renderer.raycastToGround(mouseNDC) : null
+
+    if (finalState.phase === "placement_p1" || finalState.phase === "placement_p2") {
+      const ownerId: 0 | 1 = finalState.phase === "placement_p1" ? 0 : 1
+      const onPlatform = mouseWorld !== null
+        && Math.abs(mouseWorld.x) <= PLATFORM.halfW
+        && Math.abs(mouseWorld.z) <= PLATFORM.halfD
+      renderer.setGhostMass(onPlatform ? mouseWorld : null, ownerId)
+      renderer.setShotPreview(null)
+    } else if (finalState.phase === "aiming_p1" || finalState.phase === "aiming_p2") {
+      const ownerId: 0 | 1 = finalState.phase === "aiming_p1" ? 0 : 1
+      renderer.setGhostMass(null, 0)
+      if (mouseWorld) {
+        const origin = finalState.players[ownerId].position
+        renderer.setShotPreview(physics.simulateTrajectory(
+          origin,
+          velocityToward(origin, mouseWorld, PROJECTILE_SPEED),
+          finalState.masses,
+          150, 1 / 60,
+          PLATFORM.halfW, PLATFORM.halfD,
+        ))
+      } else {
+        renderer.setShotPreview(null)
+      }
+    } else {
+      renderer.setGhostMass(null, 0)
+      renderer.setShotPreview(null)
+    }
+
+    renderer.syncState(finalState)
     renderer.render()
   }
 })

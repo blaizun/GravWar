@@ -124,6 +124,27 @@ export class RendererService extends Effect.Service<RendererService>()(
         return group
       })
 
+      // ── Ghost gravity well (placement preview) ───────────────────────────
+      const ghostOrbMat = new THREE.MeshLambertMaterial({
+        transparent: true,
+        opacity: 0.3,
+      })
+      const ghostRingMats = [1, 2].map(
+        () => new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.08, side: THREE.DoubleSide })
+      )
+      const ghostGroup = new THREE.Group()
+      ghostGroup.add(new THREE.Mesh(new THREE.SphereGeometry(0.45, 20, 20), ghostOrbMat))
+      for (let r = 1; r <= 2; r++) {
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(r * 0.9, r * 0.9 + 0.06, 48),
+          ghostRingMats[r - 1]
+        )
+        ring.rotation.x = -Math.PI / 2
+        ghostGroup.add(ring)
+      }
+      ghostGroup.visible = false
+      scene.add(ghostGroup)
+
       // ── Projectile + trail ───────────────────────────────────────────────
       const projectileMesh = new THREE.Mesh(
         new THREE.SphereGeometry(0.18, 12, 12),
@@ -146,9 +167,32 @@ export class RendererService extends Effect.Service<RendererService>()(
 
       const trail: Vec3[] = []
 
+      // ── Shot preview (dashed arc shown during aiming) ────────────────────
+      const PREVIEW_MAX = 150
+      const previewBuf  = new Float32Array(PREVIEW_MAX * 3)
+      const previewAttr = new THREE.BufferAttribute(previewBuf, 3)
+      const previewGeo  = new THREE.BufferGeometry()
+      previewGeo.setAttribute("position", previewAttr)
+      previewGeo.setDrawRange(0, 0)
+      const previewLine = new THREE.Line(
+        previewGeo,
+        new THREE.LineDashedMaterial({
+          color: 0xaaddff,
+          transparent: true,
+          opacity: 0.5,
+          dashSize: 0.28,
+          gapSize: 0.14,
+        })
+      )
+      previewLine.visible = false
+      scene.add(previewLine)
+
       // ── HUD elements ─────────────────────────────────────────────────────
       const phaseEl = document.getElementById("phase")!
       const instructionEl = document.getElementById("instruction")!
+      const s1El = document.getElementById("s1")!
+      const s2El = document.getElementById("s2")!
+      const roundLabelEl = document.getElementById("round-label")!
 
       // ── Raycaster (shared, reused each frame) ────────────────────────────
       const raycaster = new THREE.Raycaster()
@@ -213,9 +257,44 @@ export class RendererService extends Effect.Service<RendererService>()(
           }
         },
 
+        setShotPreview(points: Vec3[] | null): void {
+          if (!points || points.length === 0) {
+            previewLine.visible = false
+            return
+          }
+          const count = Math.min(points.length, PREVIEW_MAX)
+          for (let i = 0; i < count; i++) {
+            previewBuf[i * 3 + 0] = points[i].x
+            previewBuf[i * 3 + 1] = 0.18
+            previewBuf[i * 3 + 2] = points[i].z
+          }
+          previewAttr.needsUpdate = true
+          previewGeo.setDrawRange(0, count)
+          previewLine.computeLineDistances()
+          previewLine.visible = true
+        },
+
+        setGhostMass(pos: Vec3 | null, ownerId: 0 | 1): void {
+          if (pos === null) {
+            ghostGroup.visible = false
+            return
+          }
+          const color = PLAYER_COLORS[ownerId]
+          ghostOrbMat.color.set(color)
+          ghostRingMats.forEach((m) => m.color.set(color))
+          ghostGroup.position.set(pos.x, 0.45, pos.z)
+          ghostGroup.visible = true
+        },
+
         setHUD(phase: string, instruction: string): void {
           phaseEl.textContent = phase
           instructionEl.textContent = instruction
+        },
+
+        setScore(scores: readonly [number, number], round: number): void {
+          s1El.textContent = String(scores[0])
+          s2El.textContent = String(scores[1])
+          roundLabelEl.textContent = `Round ${round}`
         },
 
         render(): void {

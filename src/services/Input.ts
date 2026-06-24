@@ -1,4 +1,4 @@
-import { Effect, Queue } from "effect"
+import { Effect, Queue, Ref } from "effect"
 
 // InputService bridges the DOM event world into Effect's world via Queue.
 // `scoped` form + Effect.addFinalizer = automatic listener cleanup on teardown.
@@ -9,15 +9,15 @@ export class InputService extends Effect.Service<InputService>()(
   "GravWar/InputService",
   {
     scoped: Effect.gen(function* () {
-      const clicks = yield* Queue.unbounded<NDC>()
-      const keys = yield* Queue.unbounded<string>()
+      const clicks   = yield* Queue.unbounded<NDC>()
+      const keys     = yield* Queue.unbounded<string>()
+      const mousePos = yield* Ref.make<NDC | null>(null)
 
       const handleClick = (e: MouseEvent) => {
         const ndc: NDC = {
           x: (e.clientX / window.innerWidth) * 2 - 1,
           y: -(e.clientY / window.innerHeight) * 2 + 1,
         }
-        // Queue.offer on an unbounded queue is always synchronous under the hood
         Effect.runSync(Queue.offer(clicks, ndc))
       }
 
@@ -25,20 +25,29 @@ export class InputService extends Effect.Service<InputService>()(
         Effect.runSync(Queue.offer(keys, e.code))
       }
 
+      const handleMove = (e: MouseEvent) => {
+        Effect.runSync(Ref.set(mousePos, {
+          x: (e.clientX / window.innerWidth) * 2 - 1,
+          y: -(e.clientY / window.innerHeight) * 2 + 1,
+        }))
+      }
+
       window.addEventListener("click", handleClick)
       window.addEventListener("keydown", handleKey)
+      window.addEventListener("mousemove", handleMove)
 
       yield* Effect.addFinalizer((_exit) =>
         Effect.sync(() => {
           window.removeEventListener("click", handleClick)
           window.removeEventListener("keydown", handleKey)
+          window.removeEventListener("mousemove", handleMove)
         })
       )
 
       return {
-        // Non-blocking peek — returns Option<NDC>
-        pollClick: Queue.poll(clicks),
-        pollKey: Queue.poll(keys),
+        pollClick:   Queue.poll(clicks),
+        pollKey:     Queue.poll(keys),
+        getMousePos: Ref.get(mousePos),
       }
     }),
   }
